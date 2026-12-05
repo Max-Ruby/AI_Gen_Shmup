@@ -1,1 +1,1 @@
-It doesn't work but it compiles which is a good sign.
+It works now. Everything past this is making it not terrible.
