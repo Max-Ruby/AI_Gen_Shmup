@@ -150,7 +150,9 @@ On a player/enemy collision, after the life is deducted:
   shows, then the start menu returns. Only the menu's **Exit** action ends the
   program, and **exiting the menu closes the game**.
 - **Menu navigation: arrow keys move the selection, Enter selects.** Esc is
-  **pause only during play**, not a menu key.
+  **pause only during play**, not a menu key. **Z selects the highlighted row as well**
+  (the menu's default select key); it stays remappable because key roles are state-scoped,
+  and note that the Enter key reaches `love.keypressed` under LÖVE's own name **return**.
 - Consequence: **the same arrow keys mean different things by game state** (movement
   while playing, menu navigation while on the menu), so input handling must be
   scoped by state, not global.
@@ -228,6 +230,7 @@ On a player/enemy collision, after the life is deducted:
   - **Z** — shoot
   - **Esc** — pause
 - **Enter** — selects a menu entry (see Game Flow).
+- **Z** — also selects the highlighted menu entry by default (see Game Flow).
 - Remapping is reached from the start menu's **Change the options** action (see
   Game Flow).
 - Key roles are **state-scoped**: arrows mean movement in play and menu navigation

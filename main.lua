@@ -198,10 +198,13 @@ local function draw_menu()
       palette.set(cfg.PAL.menu)
     end
     text(34, y, (selected and "> " or "  ") .. label)
-    if selected then text(176, y, "[enter]", cfg.PAL.dim) end
+    -- THE HINT'S ANCHOR LEAVES ROOM FOR 9 GLYPHS AT THE SIZE-8 DEFAULT FONT'S ADVANCE
+    -- (~54 px): the old 176, sized for "[enter]", clipped "[z/enter]" at the right edge of
+    -- the 224-unit playfield, and clipped outright by the window at the default scale.
+    if selected then text(166, y, "[z/enter]", cfg.PAL.dim) end
   end
   palette.set(cfg.PAL.dim)
-  text(30, 140, "arrows select   enter confirms")
+  text(30, 140, "arrows select, z or enter confirms")
   text(30, 152, "in play: arrows move, shoot fires, pause pauses")
   draw_note(170)
   if P then
@@ -243,7 +246,7 @@ local function draw_options()
   if AWAIT then
     centre(172, "press any key to bind it to: " .. ROLE_ROWS[SEL], cfg.PAL.banner, 1)
   else
-    text(24, 172, "enter captures a key for the selected row; arrows pick the row")
+    text(24, 172, "z or enter captures a key for the selected row; arrows pick the row")
   end
   text(24, 184, "fire and pause must stay bound and distinct; arrows + enter are fixed")
   draw_note(198)
@@ -272,7 +275,7 @@ local function draw_replays()
   end
   palette.set(cfg.PAL.dim)
   text(24, 214, "saves folder: " .. tostring(P.report):sub(1, 60))
-  text(24, 226, "arrows pick, enter plays; playback writes no new file")
+  text(24, 226, "arrows pick, z or enter plays; playback writes no new file")
   draw_note(240)
 end
 
@@ -293,7 +296,7 @@ local function draw_result()
   elseif FROM_REPLAY then
     centre(144, "playback wrote no new file", cfg.PAL.dim)
   end
-  centre(160, "arrows or enter return to the menu", cfg.PAL.dim)
+  centre(160, "arrows, z or enter return to the menu", cfg.PAL.dim)
 end
 
 local function draw_play()
@@ -392,6 +395,18 @@ local function leave_to_menu()
   STATE, SEL, VIEW, AWAIT = "menu", 1, nil, nil
 end
 
+-- ONE NAVIGATION HELPER FOR EVERY MENU-LIKE SCREEN: 1-based WRAP-AROUND, dir = +1 for
+-- down (next row, wrapping to the first) and -1 for up (previous row, wrapping to the last).
+-- Up must always move the CURSOR TOWARD THE FIRST ROW; each screen had its own copy of this
+-- arithmetic and two of them were wrong -- the MENU had the two directions SWAPPED ("the
+-- arrow keys are flipped") and the REPLAY LIST was off by one, so its up key reselected the
+-- row it was already on.  With one implementation there is nothing left to disagree about.
+local function move_sel(n, dir)
+  if n < 2 then return 1 end          -- one row (or an empty list): nowhere to move
+  if dir > 0 then return SEL % n + 1 end
+  return (SEL - 2) % n + 1
+end
+
 -- Returns false when the state machine CONSUMED a confirm, so the rest of the frame's
 -- queue is dropped rather than leaking into the state that was entered.
 local function handle_key(k, down)
@@ -426,6 +441,12 @@ local function handle_key(k, down)
       -- which the old code read as the answer, ended the capture with no binding made, and
       -- bounced the player back to the menu as if Enter did nothing. Only presses answer.
       if not down then return true end
+      -- THE ENTER KEYS DO NOT ANSWER THE CAPTURE. They are the only confirm keys that can
+      -- never BE A BINDING at all (ctl.set refuses them as menu keys), and LÖVE puts the
+      -- press that armed the capture in the SAME frame queue as its own release, so letting
+      -- one answer would end the capture with nothing bound. Z DOES ANSWER: it is a legal
+      -- binding, and its menu meaning belongs to a DIFFERENT STATE.
+      if ctl.enter_key(k) then return true end
       AWAIT = nil
       -- READ THE OPTIONS ROW BEFORE the reset: SEL is about to become the MENU row this
       -- screen belongs to, and the old code read ctl.ROLES[SEL] AFTER that assignment -- so
@@ -444,28 +465,22 @@ local function handle_key(k, down)
       return false                            -- do not re-dispatch the menu
     end
     if not down then return true end
-    -- up moves the selection up, down moves it down: this screen keeps its OWN copy
-    -- of the navigation and had the two arrows swapped, which reads as a broken menu
-    -- (the menu, replays and result screens already move the selection that way).
-    if k == "down" then
-      SEL = SEL % #ctl.ROLES + 1
-    elseif k == "up" then
-      SEL = (SEL - 2) % #ctl.ROLES + 1
-    elseif k == "enter" then
-      AWAIT = true
+    if k == "up" or k == "down" then
+      SEL = move_sel(#ctl.ROLES, k == "down" and 1 or -1)
+    elseif ctl.confirm(k) then
+      AWAIT = true          -- arms the capture; "enter" is matched here as a harmless alias
     end
     return true
   end
 
   if STATE == "replays" then
     if not down then return true end
-    if k == "up" then
-      SEL = (#LIST > 0) and ((SEL - 1) % math.max(#LIST, 1) + 1) or 1
+    if k == "up" or k == "down" then
+      -- (LIST and #LIST) or 0 keeps an empty folder out of a divide-by-zero; move_sel then
+      -- returns 1, which is the only row there is.
+      SEL = move_sel(math.max((LIST and #LIST) or 0, 1), k == "down" and 1 or -1)
       return true
-    elseif k == "down" then
-      SEL = (#LIST > 0) and (SEL % math.max(#LIST, 1) + 1) or 1
-      return true
-    elseif k == "enter" then
+    elseif ctl.confirm(k) then
       if not LIST or #LIST == 0 then
         leave_to_menu()
         notice("no replays")
@@ -491,8 +506,9 @@ local function handle_key(k, down)
 
   if STATE == "result" then
     -- "On either win or loss the game returns to the start menu": the banner is a
-    -- TRANSIENT STATE, and arrows/enter leave it early on purpose.
-    if down and (k == "enter" or k == "up" or k == "down" or k == "left" or k == "right") then
+    -- TRANSIENT STATE, and arrows/z/enter leave it early on purpose.
+    if down and (ctl.confirm(k) or k == "up" or k == "down" or k == "left" or
+                 k == "right") then
       leave_to_menu()
       return false
     end
@@ -501,13 +517,12 @@ local function handle_key(k, down)
 
   if STATE == "menu" then
     if not down then return true end
-    if k == "up" then
-      SEL = SEL % #MENU_ROWS + 1
+    if k == "up" or k == "down" then
+      -- up moves the cursor toward "START A NEW GAME", down away from it (wrapping).
+      SEL = move_sel(#MENU_ROWS, k == "down" and 1 or -1)
       return true
-    elseif k == "down" then
-      SEL = (SEL - 2) % #MENU_ROWS + 1
-      return true
-    elseif k == "enter" then
+    elseif ctl.confirm(k) then
+      -- z AND Enter confirm; "k == 'enter'" alone never matched because LÖVE sends "return".
       local pick = SEL
       if pick == 2 then
         -- THE ONE ACTION THAT ENDS THE PROGRAM (spec): exit code from config, stable
