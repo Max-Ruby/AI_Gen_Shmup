@@ -19,6 +19,8 @@
 -- "pause" must be distinct from each other and from any movement key.  The MENU shares
 -- the arrows and Enter with play by design ("the same arrow keys mean different things
 -- by game state"), so up/down/left/right and enter are bound here and not remappable;
+-- Z is a MENU CONFIRM by DEFAULT (see CONFIRM_KEYS below) while STILL being the shipped
+-- fire binding, because a key's meaning is decided PER STATE and the two can never collide;
 -- a future menu rebind would only need another ROLE entry.
 
 local ctl = {}
@@ -28,9 +30,31 @@ local ctl = {}
 -- exactly one 8-way direction, and the vector comes from the SET of pressed roles.
 ctl.ROLES = { "move_up", "move_down", "move_left", "move_right", "fire", "pause" }
 
--- Menu-only keys (not roles: they are navigation, not gameplay, and the spec pins
--- them to arrows + Enter).  Enter is listed for the options screen's own use.
-ctl.MENU_KEYS = { up = true, down = true, left = true, right = true, enter = true }
+-- WHAT COUNTS AS "ENTER".  LÖVE DELIVERS THE MAIN ENTER KEY TO keypressed/keyreleased
+-- UNDER THE NAME "return" (KeyConstant: `return | Return key | also known as the Enter
+-- key`) and the numpad's as "kpenter" on LÖVE 11.x / "kp_enter" on older builds.  "enter"
+-- IS NOT A KEY NAME IN ANY LÖVE BUILD, so every `k == "enter"` branch in this game was
+-- dead code: the arrows moved the cursor and NOTHING confirmed it.
+ctl.ENTER_KEYS = { ["return"] = true, kpenter = true, kp_enter = true, enter = true }
+
+-- THE KEYS THAT CONFIRM THE HIGHLIGHTED ROW ON EVERY MENU SCREEN: the Enter names, plus
+-- Z, the spec's DEFAULT fire key, doubling as the menu's default select key -- the same
+-- physical key meaning DIFFERENT THINGS BY GAME STATE, which is exactly the state-scoping
+-- the spec asks for.  Z is deliberately NOT in RESERVED below: it is a legal BINDING (a
+-- player who moves fire to space and wants it back on Z must not be refused), whereas the
+-- Enter names can never be a binding at all.
+ctl.CONFIRM_KEYS = { z = true }
+for k in pairs(ctl.ENTER_KEYS) do ctl.CONFIRM_KEYS[k] = true end
+
+-- Menu-only keys: navigation plus every Enter name.  ctl.free() uses this as the
+-- ALREADY-TAKEN list, and Z is not in it -- it shows up as a free key exactly when fire
+-- moves off it, which is when binding it again is legitimate.
+ctl.MENU_KEYS = { up = true, down = true, left = true, right = true }
+for k in pairs(ctl.ENTER_KEYS) do ctl.MENU_KEYS[k] = true end
+
+-- CONFIRM IS STATE-SCOPED: main.lua asks it only on MENU SCREENS, never in play.
+function ctl.enter_key(k) return ctl.ENTER_KEYS[k] == true end
+function ctl.confirm(k) return ctl.CONFIRM_KEYS[k] == true end
 
 ctl.PRESETS = {
   -- Default, straight from the spec.
@@ -57,7 +81,10 @@ ctl.bindings = ctl.defaults()   -- mutated in place by the options screen
 -- LÖVE's own key names.  Anything not here is either a single printable character (a
 -- legal binding) or nonsense.  The four arrows and enter are here only so the guard
 -- below can REFUSE them: the menu navigation keys are pinned by the spec.
-local RESERVED = { up = true, down = true, left = true, right = true, enter = true }
+-- "return" IS THE REAL NAME OF THE KEY THIS GAME CALLS ENTER, so it joins the list the
+-- same way "enter" always did; kpenter / kp_enter are its numpad twins on new / old builds.
+local RESERVED = { up = true, down = true, left = true, right = true, enter = true,
+  ["return"] = true, kpenter = true, kp_enter = true }
 -- LÖVE's OWN NAMES for the NON-PRINTABLE keys. A PRINTABLE key arrives from LÖVE as the
 -- character itself, so it needs no name here -- which is also why the free-key list below
 -- can enumerate ordinary ASCII. "end" is QUOTED because it is a Lua keyword and a bare

@@ -317,8 +317,12 @@ end
 -- Overlap on CENTRE DISTANCE vs SUM OF HALF EXTENTS; both sizes come from config, so
 -- a tuning pass moves enemies, player and bullets together (the spec insists enemy
 -- size and column spacing are a matched pair).
+-- The *2 that used to sit on the centre distance was a factor-of-two bug: it tested
+-- |d|*2 < sum instead of |d| < sum, halving every hitbox in effect (two 5.6 px boxes
+-- overlapped only within 2.8 px instead of 5.6 px), so enemies passed clean through
+-- the player far more often than the spec's geometry allows.
 local function overlap(ax, ay, ahx, ahy, bx, by, bhx, bhy)
-  return math.abs(ax - bx) * 2 < (ahx + bhx) and math.abs(ay - by) * 2 < (ahy + bhy)
+  return math.abs(ax - bx) < (ahx + bhx) and math.abs(ay - by) < (ahy + bhy)
 end
 
 -- The edge phase-out SAFETY NET: an enemy that reaches a screen edge becomes
@@ -543,7 +547,10 @@ function SIM.parse(text)
     end
   end
   if not head_seen then return nil, "empty file" end
-  if n == 0 then return nil, "no input events" end
+  -- A ZERO-EVENT log is valid, not corrupt: the seed alone determines the whole run,
+  -- so a hands-off win or loss replays faithfully (spec: "playing that file back must
+  -- reproduce what happened in the game").  The old "no input events" rejection made
+  -- every input-less loss unplayable -- the file saved fine, then the menu refused it.
   return { seed = seed, events = events }
 end
 

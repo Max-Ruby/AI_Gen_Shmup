@@ -81,8 +81,9 @@ local NOTE, NOTE_LEFT = nil, 0
 local KEYQ = {}                                -- FIFO of {key, down} this frame
 local SCALE, OX, OY, GAP = 3, 0, 0, 0
 
-local MENU_ROWS = { "START A NEW GAME", "EXIT", "CHANGE THE OPTIONS",
-                    "VIEW A REPLAY" }
+-- EXIT sits LAST: the destructive action is no longer one mis-press away from START.
+local MENU_ROWS = { "START A NEW GAME", "CHANGE THE OPTIONS", "VIEW A REPLAY",
+                    "EXIT" }
 local ROLE_ROWS = { "move up", "move down", "move left", "move right", "shoot", "pause" }
 
 -- THE ONLY WALL-CLOCK READS IN THE PROGRAM.  One per RUN, to seed the RNG -- "never
@@ -126,9 +127,27 @@ end
 -- The drawn sprite is 16px and the HITBOX is a quarter column; SPECIFICATIONS.md says
 -- so deliberately ("the art will be fixed to match the hitboxes when it lands"), so
 -- the hitbox stays authoritative and only the sprite is CENTRED on the entity.
+-- CENTRING means: entity's SCREEN position minus half the sprite's SCREEN size.  The
+-- old code subtracted half from the PLAYFIELD coordinate before scaling
+-- (X(cx - half)), which shifts every sprite left/up by half*(SCALE-1) px whenever
+-- SCALE > 1 -- 16 px at the default 3x.  At the left clamp that pushed the ship
+-- almost entirely off the left edge of the screen ("the player can go off the left
+-- edge"), and at every other position it left the whole scene 5.3 units off-centre.
 local function sprite(kind, cx, cy, frame)
   local half = art.CELL * (cfg.SPRITE_SCALE or 1) * 0.5
-  art.draw(kind, X(cx - half), Y(cy - half), frame, cfg.SPRITE_SCALE or 1)
+  art.draw(kind, X(cx) - half, Y(cy) - half, frame, cfg.SPRITE_SCALE or 1)
+end
+
+-- The player's sprite is kept ENTIRELY inside the playfield, on top of the centre fix:
+-- the hitbox clamp stops the ship's centre only PLAYER_SIZE/2 = 2.8 units from an
+-- edge, which at SCALE 1-2 is less than the 8 px sprite half, so the drawn ship would
+-- still overhang.  This clamps the DRAWN position only -- the hitbox, collisions and
+-- replays are untouched (spec: the hitbox edges stay authoritative).
+local function sprite_inside_field(kind, cx, cy, frame)
+  local half = art.CELL * (cfg.SPRITE_SCALE or 1) * 0.5
+  local px = math.max(X(0) + half, math.min(X(cx), X(cfg.BASE_W) - half))
+  local py = math.max(Y(0) + half, math.min(Y(cy), Y(cfg.BASE_H) - half))
+  art.draw(kind, px - half, py - half, frame, cfg.SPRITE_SCALE or 1)
 end
 
 local function notice(msg)
@@ -157,14 +176,19 @@ local function draw_field(s)
     sprite("bee", e.x, e.y, art.animate("bee", s.t, 6))
   end
   local frame = art.animate("player", s.t, s.player.moving and 10 or 3)
-  sprite("player", s.player.x, s.player.y, frame)
+  sprite_inside_field("player", s.player.x, s.player.y, frame)
 
   -- HUD.  Placement is explicitly deferred by the spec, which also notes the player
   -- clamps to the SCREEN, so the text deliberately shares play space with the ship.
   palette.set(cfg.PAL.score)
   text(4, 1, ("SCORE %03d"):format(s.score))
   palette.set(cfg.PAL.life)
-  text(4, 249, ("LIVES %d"):format(s.lives))
+  -- y=249 put the text's bottom edge past the 256-unit playfield: the default font
+  -- (Bitstream Vera Sans 12 before LÖVE 12, Noto Sans 13 after) puts the baseline of
+  -- ALL-CAPS text ~11-13 units below y, so the line ran to ~260-262 and the bottoms of
+  -- the digits bled off the screen.  "LIVES n" has no descenders, so its ink ends at
+  -- the baseline: y=242 keeps the whole line inside (bottom ~253-255) with a margin.
+  text(4, 242, ("LIVES %d"):format(s.lives))
   -- The 3-bullet budget made visible: a full budget explains why the next Z does
   -- nothing, which is otherwise invisible during testing.
   local live = #s.bullets
@@ -198,10 +222,13 @@ local function draw_menu()
       palette.set(cfg.PAL.menu)
     end
     text(34, y, (selected and "> " or "  ") .. label)
-    if selected then text(176, y, "[enter]", cfg.PAL.dim) end
+    -- THE HINT'S ANCHOR LEAVES ROOM FOR 9 GLYPHS AT THE SIZE-8 DEFAULT FONT'S ADVANCE
+    -- (~54 px): the old 176, sized for "[enter]", clipped "[z/enter]" at the right edge of
+    -- the 224-unit playfield, and clipped outright by the window at the default scale.
+    if selected then text(166, y, "[z/enter]", cfg.PAL.dim) end
   end
   palette.set(cfg.PAL.dim)
-  text(30, 140, "arrows select   enter confirms")
+  text(30, 140, "arrows select, z or enter confirms")
   text(30, 152, "in play: arrows move, shoot fires, pause pauses")
   draw_note(170)
   if P then
@@ -243,7 +270,7 @@ local function draw_options()
   if AWAIT then
     centre(172, "press any key to bind it to: " .. ROLE_ROWS[SEL], cfg.PAL.banner, 1)
   else
-    text(24, 172, "enter captures a key for the selected row; arrows pick the row")
+    text(24, 172, "z or enter captures a key for the selected row; arrows pick the row")
   end
   text(24, 184, "fire and pause must stay bound and distinct; arrows + enter are fixed")
   draw_note(198)
@@ -272,7 +299,7 @@ local function draw_replays()
   end
   palette.set(cfg.PAL.dim)
   text(24, 214, "saves folder: " .. tostring(P.report):sub(1, 60))
-  text(24, 226, "arrows pick, enter plays; playback writes no new file")
+  text(24, 226, "arrows pick, z or enter plays; playback writes no new file")
   draw_note(240)
 end
 
@@ -293,7 +320,7 @@ local function draw_result()
   elseif FROM_REPLAY then
     centre(144, "playback wrote no new file", cfg.PAL.dim)
   end
-  centre(160, "arrows or enter return to the menu", cfg.PAL.dim)
+  centre(160, "arrows, z or enter return to the menu", cfg.PAL.dim)
 end
 
 local function draw_play()
@@ -392,6 +419,18 @@ local function leave_to_menu()
   STATE, SEL, VIEW, AWAIT = "menu", 1, nil, nil
 end
 
+-- ONE NAVIGATION HELPER FOR EVERY MENU-LIKE SCREEN: 1-based WRAP-AROUND, dir = +1 for
+-- down (next row, wrapping to the first) and -1 for up (previous row, wrapping to the last).
+-- Up must always move the CURSOR TOWARD THE FIRST ROW; each screen had its own copy of this
+-- arithmetic and two of them were wrong -- the MENU had the two directions SWAPPED ("the
+-- arrow keys are flipped") and the REPLAY LIST was off by one, so its up key reselected the
+-- row it was already on.  With one implementation there is nothing left to disagree about.
+local function move_sel(n, dir)
+  if n < 2 then return 1 end          -- one row (or an empty list): nowhere to move
+  if dir > 0 then return SEL % n + 1 end
+  return (SEL - 2) % n + 1
+end
+
 -- Returns false when the state machine CONSUMED a confirm, so the rest of the frame's
 -- queue is dropped rather than leaking into the state that was entered.
 local function handle_key(k, down)
@@ -426,6 +465,12 @@ local function handle_key(k, down)
       -- which the old code read as the answer, ended the capture with no binding made, and
       -- bounced the player back to the menu as if Enter did nothing. Only presses answer.
       if not down then return true end
+      -- THE ENTER KEYS DO NOT ANSWER THE CAPTURE. They are the only confirm keys that can
+      -- never BE A BINDING at all (ctl.set refuses them as menu keys), and LÖVE puts the
+      -- press that armed the capture in the SAME frame queue as its own release, so letting
+      -- one answer would end the capture with nothing bound. Z DOES ANSWER: it is a legal
+      -- binding, and its menu meaning belongs to a DIFFERENT STATE.
+      if ctl.enter_key(k) then return true end
       AWAIT = nil
       -- READ THE OPTIONS ROW BEFORE the reset: SEL is about to become the MENU row this
       -- screen belongs to, and the old code read ctl.ROLES[SEL] AFTER that assignment -- so
@@ -433,9 +478,10 @@ local function handle_key(k, down)
       -- binding SHOOT to a key moved LEFT instead, and a PAUSE capture looked like it did
       -- nothing at all.
       local row = ctl.ROLES[SEL]
-      -- the menu's own row for these settings, so returning leaves the player looking
-      -- at the item they came from instead of at a cursor that is off the list.
-      STATE, SEL = "menu", 3
+      -- the menu's own row for these settings (OPTIONS is row 2 now that EXIT moved
+      -- to the bottom), so returning leaves the player looking at the item they came
+      -- from instead of at a cursor that is off the list.
+      STATE, SEL = "menu", 2
       if down then
         local ok, why = ctl.set(row, k)
         NOTE, NOTE_LEFT = nil, 0
@@ -444,28 +490,22 @@ local function handle_key(k, down)
       return false                            -- do not re-dispatch the menu
     end
     if not down then return true end
-    -- up moves the selection up, down moves it down: this screen keeps its OWN copy
-    -- of the navigation and had the two arrows swapped, which reads as a broken menu
-    -- (the menu, replays and result screens already move the selection that way).
-    if k == "down" then
-      SEL = SEL % #ctl.ROLES + 1
-    elseif k == "up" then
-      SEL = (SEL - 2) % #ctl.ROLES + 1
-    elseif k == "enter" then
-      AWAIT = true
+    if k == "up" or k == "down" then
+      SEL = move_sel(#ctl.ROLES, k == "down" and 1 or -1)
+    elseif ctl.confirm(k) then
+      AWAIT = true          -- arms the capture; "enter" is matched here as a harmless alias
     end
     return true
   end
 
   if STATE == "replays" then
     if not down then return true end
-    if k == "up" then
-      SEL = (#LIST > 0) and ((SEL - 1) % math.max(#LIST, 1) + 1) or 1
+    if k == "up" or k == "down" then
+      -- (LIST and #LIST) or 0 keeps an empty folder out of a divide-by-zero; move_sel then
+      -- returns 1, which is the only row there is.
+      SEL = move_sel(math.max((LIST and #LIST) or 0, 1), k == "down" and 1 or -1)
       return true
-    elseif k == "down" then
-      SEL = (#LIST > 0) and (SEL % math.max(#LIST, 1) + 1) or 1
-      return true
-    elseif k == "enter" then
+    elseif ctl.confirm(k) then
       if not LIST or #LIST == 0 then
         leave_to_menu()
         notice("no replays")
@@ -491,8 +531,9 @@ local function handle_key(k, down)
 
   if STATE == "result" then
     -- "On either win or loss the game returns to the start menu": the banner is a
-    -- TRANSIENT STATE, and arrows/enter leave it early on purpose.
-    if down and (k == "enter" or k == "up" or k == "down" or k == "left" or k == "right") then
+    -- TRANSIENT STATE, and arrows/z/enter leave it early on purpose.
+    if down and (ctl.confirm(k) or k == "up" or k == "down" or k == "left" or
+                 k == "right") then
       leave_to_menu()
       return false
     end
@@ -501,22 +542,21 @@ local function handle_key(k, down)
 
   if STATE == "menu" then
     if not down then return true end
-    if k == "up" then
-      SEL = SEL % #MENU_ROWS + 1
+    if k == "up" or k == "down" then
+      -- up moves the cursor toward "START A NEW GAME", down away from it (wrapping).
+      SEL = move_sel(#MENU_ROWS, k == "down" and 1 or -1)
       return true
-    elseif k == "down" then
-      SEL = (SEL - 2) % #MENU_ROWS + 1
-      return true
-    elseif k == "enter" then
+    elseif ctl.confirm(k) then
+      -- z AND Enter confirm; "k == 'enter'" alone never matched because LÖVE sends "return".
       local pick = SEL
-      if pick == 2 then
+      if pick == 4 then
         -- THE ONE ACTION THAT ENDS THE PROGRAM (spec): exit code from config, stable
-        -- for a CI harness.
+        -- for a CI harness.  EXIT is the last row (see MENU_ROWS).
         ev.quit(cfg.EXIT_CODE)
         return false
       elseif pick == 1 then
         start_run()
-      elseif pick == 3 then
+      elseif pick == 2 then
         STATE, SEL, AWAIT = "options", 1, nil
       else
         open_replays()
@@ -584,6 +624,24 @@ local function step(dt)
   end
 end
 
+-- The zoom and the letterbox offsets are a function of the WINDOW SIZE ALONE, so they
+-- are derived HERE and nowhere else -- love.load calls this at boot and love.resize
+-- calls it on every window change.  Without the resize hook the playfield stayed
+-- locked to the boot-time geometry: enlarge the window and the scene stayed pinned to
+-- the top-left instead of re-centring, and shrink it and the playfield was cropped
+-- rather than rescaled.  Defined BEFORE love.load so the local is in scope there.
+local function refit()
+  local w, h = g.getWidth(), g.getHeight()
+  local fit = math.floor(math.min(w / cfg.BASE_W, h / cfg.BASE_H))
+  if fit < 1 then fit = 1 elseif fit > 4 then fit = 4 end
+  SCALE = fit
+  -- The playfield is CENTRED. The spec defers HUD placement and notes the player clamps
+  -- to the screen, so with a window larger than BASE*SCALE the leftover border is dead
+  -- space, and a shot taken at a window that is too small is clipped, loudly.
+  OX = math.floor((w - cfg.BASE_W * SCALE) / 2)
+  OY = math.floor((h - cfg.BASE_H * SCALE) / 2)
+end
+
 -- ---------------------------------------------------------------- boot ----
 function love.load(args)
   MODE, SHOT_FRAME = parse(args)
@@ -610,15 +668,7 @@ function love.load(args)
 
   -- SCALE comes from the WINDOW THE GAME ACTUALLY GOT, so conf.lua and main.lua cannot
   -- disagree about the zoom and a small window shrinks the scene instead of cropping it.
-  local w, h = g.getWidth(), g.getHeight()
-  local fit = math.floor(math.min(w / cfg.BASE_W, h / cfg.BASE_H))
-  if fit < 1 then fit = 1 elseif fit > 4 then fit = 4 end
-  SCALE = fit
-  -- The playfield is CENTRED. The spec defers HUD placement and notes the player clamps
-  -- to the screen, so with a window larger than BASE*SCALE the leftover border is dead
-  -- space, and a shot taken at a window that is too small is clipped, loudly.
-  OX = math.floor((w - cfg.BASE_W * SCALE) / 2)
-  OY = math.floor((h - cfg.BASE_H * SCALE) / 2)
+  refit()
 
   if MODE == "test" then
     -- gallery.selftest writes its own report and quits 0/1 -- it must NOT be wrapped
@@ -658,6 +708,12 @@ function love.update(dt)
     step(dt)
   end
   if SHOT_FRAME and not SHOT_DONE and TICK >= SHOT_FRAME then take_shot() end
+end
+
+function love.resize()
+  -- Re-derive SCALE/OX/OY from the new window size: the playfield RE-CENTRES (and
+  -- re-scales) on every window change instead of staying locked to the top-left.
+  refit()
 end
 
 function love.draw()

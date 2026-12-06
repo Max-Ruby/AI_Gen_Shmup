@@ -48,8 +48,18 @@ end
 -- io.readdir's return shape is a build detail (iterator pair versus plain array versus
 -- absent), so all three are handled: guessing wrong here would empty the menu in
 -- silence, which is precisely the failure the spec warns about.
+-- The shell fallback must also handle io.popen's REAL return shape -- a file handle
+-- whose :lines() iterates the output, not a string.  The old code tested
+-- type(popen-result) == "string", which no real io.popen ever satisfies, so the
+-- fallback silently returned an EMPTY list on every build and the boot probe always
+-- failed: together with the io.exists gate, that made the physical branch unreachable
+-- end to end, and every save landed in the identity directory ("replays don't save"
+-- wherever the user looked for them -- the game directory).
+-- `ls -1a`, not plain: the resolve() probe writes and reads back a DOTFILE (.probe) to
+-- prove the folder works, and plain `ls -1` hides dotfiles -- so the probe could never
+-- see its own marker.  "." and ".." are filtered below, P.list() skips dotfiles.
 local function phys_list(dir)
-  local out = {}
+  local out, got = {}, false
   if io and io.readdir then
     local ok, a, b = pcall(io.readdir, dir)
     if ok then
@@ -59,21 +69,33 @@ local function phys_list(dir)
           if not more or name == nil then break end
           if name ~= "." and name ~= ".." then out[#out + 1] = tostring(name) end
         end
+        got = true
       elseif type(a) == "table" then
         for _, name in ipairs(a) do
           if name ~= "." and name ~= ".." then out[#out + 1] = tostring(name) end
         end
-      end
-    end
-  elseif io and io.popen then              -- shell fallback: LISTING is all it needs
-    local ok, txt = pcall(io.popen, "ls -1 " .. string.format("%q", dir) .. " 2>/dev/null")
-    if ok and type(txt) == "string" then
-      for line in (txt .. "\n"):gmatch("([^\n]*)\n") do
-        if line ~= "" and line ~= "." and line ~= ".." then out[#out + 1] = line end
+        got = true
       end
     end
   end
-  return out
+  if not got and io and io.popen then        -- shell fallback: LISTING is all it needs
+    local ok, fh = pcall(io.popen, "ls -1a " .. string.format("%q", dir) .. " 2>/dev/null")
+    if ok and fh ~= nil then
+      if type(fh) == "string" then
+        for line in (fh .. "\n"):gmatch("([^\n]*)\n") do
+          if line ~= "" and line ~= "." and line ~= ".." then out[#out + 1] = line end
+        end
+      elseif fh.lines then
+        for line in fh:lines() do
+          if line ~= "" and line ~= "." and line ~= ".." then out[#out + 1] = tostring(line) end
+        end
+        pcall(function() if fh.close then fh:close() end end)
+      end
+      got = true
+    end
+  end
+  if got then return out end
+  return nil -- enumeration is unavailable, not empty
 end
 
 local function phys_read(path)
@@ -103,9 +125,21 @@ local function phys_write(path, text)
 end
 
 local function phys_exists(path)
-  if not (io and io.exists) then return false end
-  local ok, found = pcall(io.exists, path)
-  return ok and found ~= nil and found ~= false and found ~= ""
+  if io and io.exists then
+    local ok, found = pcall(io.exists, path)
+    if ok then return found ~= nil and found ~= false and found ~= "" end
+    return false
+  end
+  if io and io.open then
+    -- Real LÖVE ships NO io.exists (the resolve() gate below used to require it, so on
+    -- a real build the physical branch never ran and every save landed in LÖVE's
+    -- identity directory instead of the game directory -- "replays don't save" where
+    -- the user actually looked).  fopen on a file proves the file is there; fopen on
+    -- a directory succeeds on POSIX, which is all the probe and P.exists need.
+    local ok, f = pcall(io.open, path, "r")
+    if ok and f then pcall(function() f:close() end) return true end
+  end
+  return false
 end
 
 -- "The folder must be created before the first write" (spec).  A missing mkdir is not
@@ -123,7 +157,11 @@ local function phys_mkdir(dir)
 end
 
 local function phys_remove(path)
-  if io and io.remove then pcall(io.remove, path) end
+  -- Standard Lua (and LÖVE) has NO io.remove -- deletion is os.remove.  The old
+  -- check silently never deleted anything, leaving the .probe marker in the saves
+  -- folder after every boot (harmless -- P.list skips dotfiles -- but wrong).
+  if io and io.remove then pcall(io.remove, path) return end
+  if os and os.remove then pcall(os.remove, path) end
 end
 
 -- love.filesystem.getSourceBaseDirectory() is the spec's suggested handle for a
@@ -138,13 +176,23 @@ local function resolve()
       base = src
     end
   end
-  if base and io and has(io, { "open", "read", "exists" }) then
+  -- The gate no longer demands io.exists: real LÖVE has io.open/io.read but NOT
+  -- io.exists, and the old gate silently dropped every real build into the identity
+  -- directory.  phys_exists/phys_list now cope without io.exists, so replays land in
+  -- <game directory>/saves as the spec's main text requires, and if the folder is not
+  -- writable the probe simply fails and the love.filesystem fallback still works.
+  if base and io and has(io, { "open", "read" }) then
     dir = join(base, cfg.SAVE_FOLDER)
     local probe = join(dir, cfg.SAVE_PROBE)
-    if (phys_exists(dir) or phys_mkdir(dir))
-        and phys_write(probe, "probe\n")
-        and phys_list(dir)[1] ~= nil
-        and phys_read(probe) ~= nil then
+    -- The probe is accepted only after all three APIs are demonstrated on the SAME
+    -- folder: write the marker, then SEE it in a listing of the folder, then READ it
+    -- back.  The listing is taken after the write (a fresh folder is otherwise empty,
+    -- and plain `ls -1` hides the dotfile marker -- see phys_list), and it is nil-safe:
+    -- phys_list returns nil when enumeration is unavailable, not an empty table.
+    local made = phys_exists(dir) or phys_mkdir(dir)
+    local wrote = made and phys_write(probe, "probe\n")
+    local listed = wrote and phys_list(dir) or nil
+    if listed and listed[1] ~= nil and phys_read(probe) ~= nil then
       phys_remove(probe)
       P.mode, P.dir, P.report = "phys", dir, dir .. " (game directory, io module)"
       return
@@ -205,7 +253,7 @@ end
 function P.list()
   local raw = {}
   if P.mode == "phys" then
-    raw = phys_list(P.dir)
+    raw = phys_list(P.dir) or {}    -- folder deleted mid-session: empty, not a crash
   else
     if not lfs.exists(P.rel) then return {} end
     raw = lfs.getDirectoryItems(P.rel) or {}
